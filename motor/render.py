@@ -19,7 +19,7 @@ def _filtro_movimento(movimento: str, w: int, h: int, fps: int, dur: float) -> s
     base = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"
     if movimento == "static":
         return f"{base},fps={fps},format=yuv420p"
-    zoom = "1.0" if movimento == "zoom_out" else "min(zoom+0.0012,1.16)"
+    zoom = "max(zoom-0.0012,1.0)" if movimento == "zoom_out" else "min(zoom+0.0012,1.16)"
     if movimento == "pan_left":
         x = f"iw/2-iw/zoom/2+(iw-iw/zoom)*on/{max(frames-1,1)}"
     elif movimento == "pan_right":
