@@ -8,11 +8,12 @@ def require_binary(name: str) -> str:
         raise RuntimeError(f"{name} não encontrado no PATH. Instale-o antes de renderizar.")
     return path
 
-def run(command: list[str]) -> None:
+def run(command: list[str], capture_output: bool = False) -> subprocess.CompletedProcess:
     proc = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if proc.returncode:
         tail = proc.stderr[-5000:]
         raise RuntimeError(f"Comando falhou ({proc.returncode}): {' '.join(command)}\n{tail}")
+    return proc
 
 def probe(path: Path) -> dict:
     ffprobe = require_binary("ffprobe")

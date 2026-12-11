@@ -180,8 +180,5 @@ def render(data: dict, roteiro_path: Path, output_dir: Path,
          "texto_inventado": "nenhum (texto_tela/creditos do JSON)"},
     ]
     write_report(output_dir / "saida-relatorio.json", checks, "completed")
-    raise RuntimeError(
-        "Fases 5-6 concluídas: vídeo final `saida.mp4` + `saida-capa.jpg` + "
-        "saida.srt + saida.ass + saida-relatorio.json. "
-        "QA passed: movimento mecânico por segundo, áudio ≤ −1 dBTP, crédito "
-        "visível antes do loop, nenhum texto inventado.")
+    # Sucesso: retorno normal (exit 0). RuntimeError apenas em falha real.
+    return

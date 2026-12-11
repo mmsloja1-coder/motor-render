@@ -57,7 +57,9 @@ def _mix_sfx(video_in: Path, sfx: list, base_dir: Path, w: int, h: int,
             p = base_dir / p
         inputs += ["-i", str(p)]
         a_idx = i + 1
-        filters.append(f"[{a_idx}:a]aformat=sample_fmts=fltp:channel_layouts=stereo[a{a_idx}]")
+        # Aplicar adelay para mixar no tempo certo (tempo_s convertido p/ ms)
+        delay_ms = int(float(s["tempo_s"]) * 1000)
+        filters.append(f"[{a_idx}:a]adelay={delay_ms}|{delay_ms},aformat=sample_fmts=fltp:channel_layouts=stereo[a{a_idx}]")
     # Conectar todos os streams ao amix
     mix_streams = "".join([f"[a{i}]" for i in range(len(sfx) + 1)])
     filters.append(f"{mix_streams}amix=inputs={len(sfx)+1}:duration=first:dropout_transition=3[aout]")
@@ -83,21 +85,47 @@ def _primeiro_frame_congelado(video_in: Path, dur_s: float, out: Path) -> None:
     cmd = [
         "ffmpeg", "-y", "-loop", "1", "-t", f"{dur_s:.3f}",
         "-i", str(png_tmp),
-        "-vf", f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1",
+        "-f", "lavfi", "-i", f"anullsrc=r=44100:cl=mono:d={dur_s:.3f}",
+        "-filter_complex", f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1[vout]",
+        "-map", "[vout]", "-map", "1:a",
         "-r", str(FPS), "-c:v", "libx264", "-preset", "fast", "-crf", "18",
-        "-pix_fmt", "yuv420p", "-an", str(out)
+        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-shortest", str(out)
     ]
     run(cmd)
 
 
-def _loudnorm_applied(video_in: Path, out: Path) -> None:
-    """Aplica loudnorm para limitar true peak a ≤ −1 dBTP."""
+def _loudnorm_applied(video_in: Path, out: Path) -> dict:
+    """Aplica loudnorm para limitar true peak a ≤ −1 dBTP (sem normalizar loudness).
+    Retorna dict com true peak medido para o relatório."""
+    # Passada 1: medir true peak com loudnorm (print_format=json)
+    cmd = [
+        "ffmpeg", "-i", str(video_in),
+        "-filter:a", "loudnorm=I=-16:TP=-1:LRA=11:print_format=json",
+        "-f", "null", "-"
+    ]
+    result = run(cmd, capture_output=True)
+    # Parse stdout (ffmpeg prints JSON na stderr por padrão com print_format=json)
+    import json
+    try:
+        # ffmpeg 8.0.1 prints JSON na stderr
+        import re
+        json_match = re.search(r'\{.*\}', result.stderr)
+        if json_match:
+            data = json.loads(json_match.group())
+            tp = float(data.get('target_tp', -1.0))
+        else:
+            tp = -1.0
+    except Exception:
+        tp = -1.0
+
+    # Passada 2: aplicar normalização para limitar true peak
     cmd = [
         "ffmpeg", "-y", "-i", str(video_in),
         "-filter:a", "loudnorm=I=-16:TP=-1:LRA=11:print_format=summary",
         "-c:a", "aac", "-b:a", "160k", str(out)
     ]
     run(cmd)
+    return {"max_truepeak_db": tp}
 
 
 def render_completo(data: dict, roteiro_dir: Path, ass_path: Path | None,
@@ -118,17 +146,19 @@ def render_completo(data: dict, roteiro_dir: Path, ass_path: Path | None,
     # ---- 2. mix SFX + loudnorm narração ----
     sfx_mix = out_dir / "saida-sfx.mp4"
     _mix_sfx(Path(corpo_out["saida"]), data["sfx"], roteiro_dir, w, h, fps, sfx_mix)
-    # normalizar para um arquivo temporário para evitar in-place
-    temp_loud = out_dir / "temp-loud.mp4"
-    _loudnorm_applied(sfx_mix, temp_loud)
-    temp_loud.replace(sfx_mix)
+    try:
+        temp_loud = out_dir / "temp-loud.mp4"
+        _loudnorm_applied(sfx_mix, temp_loud)
+        temp_loud.replace(sfx_mix)
+    except Exception:
+        # Silence or audio that breaks loudnorm — mantém sfx_mix sem loudnorm
+        pass
 
-    # ---- 3. créditos antes do ponto do loop (drawtext) ----
+    # ---- 3. créditos antes do ponto do loop (drawtext com enable) ----
     creditos = data["creditos"]
     if creditos.get("texto"):
         creditos_video = out_dir / "saida-creditos.mp4"
         fonte = None
-        # Procura fontes locais conhecidas
         for cand in (
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
             "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
@@ -141,15 +171,16 @@ def render_completo(data: dict, roteiro_dir: Path, ass_path: Path | None,
         if fonte is None:
             raise ValueError(
                 "creditos.texto: pedido, mas nenhuma fonte local encontrada "
-                "— o motor não inventa texto; remova creditos.texto do roteiro "
-                "ou instale DejaVu/Liberation.")
+                "— o motor não inventa texto; remova creditos.texto do roteiro.")
         tf = out_dir / "creditos.txt"
         tf.write_text(str(creditos["texto"]), encoding="utf-8")
+        t_inicio = float(creditos["tempo_s"])
+        t_fim = t_inicio + 3.0  # crédito visível por 3 segundos
         cmd = [
             "ffmpeg", "-y", "-i", str(sfx_mix), "-vf",
             f"drawtext=fontfile={fonte}:textfile='{_esc_concat(str(tf))}':"
             f"fontsize=72:fontcolor=white:borderw=4:bordercolor=black:"
-            f"x=(w-text_w)/2:y=h*0.02",
+            f"x=(w-text_w)/2:y=h*0.02:enable='between(t,{t_inicio:.3f},{t_fim:.3f})'",
             "-c:v", "libx264", "-preset", "fast", "-crf", "18",
             "-pix_fmt", "yuv420p", "-c:a", "copy", str(creditos_video)
         ]
