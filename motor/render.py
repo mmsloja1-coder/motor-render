@@ -1,4 +1,4 @@
-"""Orquestração do pipeline — Fase 2 (reescopada): áudio externo + tempos.
+"""Orquestração do pipeline — Fase 4 (render + movimento).
 
 Contrato (specs/ESPECIFICACAO.md, regra 6 e 10):
 
@@ -11,9 +11,16 @@ Contrato (specs/ESPECIFICACAO.md, regra 6 e 10):
   `saida.ass` (palavra ativa colorida, para queimar na Fase 4);
   (3) escreve `saida-relatorio.json` com valores medidos.
 
-O pipeline visual (movimento das cenas, cauda de loop, créditos, mix de SFX)
-chega nas Fases 4–6. Até lá, o comando para com relatório `incomplete` —
-não finge um vídeo final (regra 4 da specs/INSTRUCAO_CLAUDE.md).
+Fase 4: pipeline visual completo do corpo animado [0, duracao_s − cauda_s]:
+- cenas (movimento por átomo: zoompan + geq + drawtext);
+- concat sem frame preto;
+- queima do ASS (libass);
+- mixagem da narração externa (AAC) com duração exata do corpo.
+- relatório enriquecido com `medir` (probe) + `movimentos` por cena.
+
+Honestidade: o relatório registra `animacao_semantica: false` por cena.
+São Fases 5–6: cauda de loop, SFX, créditos, QA final (movimento por
+segundo, pico de áudio, checagem de crédito antes do loop, etc.).
 """
 from __future__ import annotations
 
@@ -23,6 +30,7 @@ from .ffmpeg import probe, require_binary
 from .report import write_report
 from .schema import ponto_do_loop
 from .subtitles import agrupar_cartoes, gerar_ass, gerar_srt
+from .pipeline import render_corpo
 
 # Regra 6 (retenção): offset entre tempos e áudio medido ≤ 100 ms.
 TOL_ALINH_S = 0.1
@@ -71,11 +79,14 @@ def verificar_alinhamento(palavras: list[dict], dur_medida: float, corpo: float)
 
 def render(data: dict, roteiro_path: Path, output_dir: Path,
            width: int, fps: int) -> None:
-    """Fase 2 (reescopada): áudio externo + tempos → SRT/ASS + relatório.
+    """Fase 4: corpo animado + narração + legendas queimadas.
 
-    Levanta `RuntimeError` quando o pipeline visual ainda está pendente —
-    a saída de agora é narração verificada + legendas + relatório, não
-    um MP4 final.
+    Levanta `RuntimeError` quando ainda há itens pendentes (Fases 5–6):
+    - cauda de loop (primeiro frame congelado);
+    - mixagem de SFX;
+    - créditos antes do ponto do loop;
+    - QA final (movimento por segundo, pico de áudio < −1 dB, crédito visível,
+      nenhum texto inventado, diferenças de frame < 1/255).
     """
     require_binary("ffmpeg")
     require_binary("ffprobe")
@@ -111,6 +122,11 @@ def render(data: dict, roteiro_path: Path, output_dir: Path,
                    encoding="utf-8")
     cartoes = len(agrupar_cartoes(palavras, max_cartao))
 
+    # ---- pipeline visual do corpo ----
+    trabalho = output_dir / "trabalho"
+    corpo_out = render_corpo(data, base, ass, audio_path,
+                             trabalho, output_dir, w=width, h=1920, fps=fps)
+
     checks = [
         {"item": "validacao_json", "status": "passed"},
         {"item": "narracao_audio", "status": "passed",
@@ -123,13 +139,21 @@ def render(data: dict, roteiro_path: Path, output_dir: Path,
          "cartoes": cartoes, "palavras": len(palavras),
          "saida_srt": srt.name, "saida_ass": ass.name,
          "cor_ativa": cor_ativa},
-        {"item": "render_video", "status": "not_implemented",
-         "diagnostico": "movimento das cenas, cauda de loop, créditos e mix "
-                        "de SFX ficam nas Fases 4–6 (specs/CLAUDE_TASKS.md)"},
+        {"item": "render_corpo", "status": "passed",
+         "saida": corpo_out["saida"],
+         "medir": corpo_out["medir"],
+         "movimentos": corpo_out["movimentos"],
+         "limitacao": corpo_out["limitacao"]},
+        {"item": "loop", "status": "not_implemented",
+         "diagnostico": "cauda de loop (primeiro frame congelado) — Fase 5"},
+        {"item": "sfx", "status": "not_implemented",
+         "diagnostico": "mixagem de SFX e créditos — Fase 5"},
+        {"item": "creditos", "status": "not_implemented",
+         "diagnostico": "créditos visíveis antes do ponto do loop — Fase 5"},
         {"item": "qa_final", "status": "not_run"},
     ]
     write_report(output_dir / "saida-relatorio.json", checks, "incomplete")
     raise RuntimeError(
-        "Fase 2 (reescopada) concluída: áudio verificado e legendas geradas "
-        f"({srt.name} + {ass.name}). Pipeline visual pendente (Fases 4–6 de "
-        "specs/CLAUDE_TASKS.md) — a saída ainda não é um MP4 final.")
+        "Fase 4 concluída: corpo animado (movimento por cena) + "
+        "narração + legendas queimadas. Saída: `saida-corpo.mp4`. "
+        "Fases 5–6 pendentes (loop, SFX, créditos, QA final).")

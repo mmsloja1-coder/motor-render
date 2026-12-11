@@ -47,8 +47,11 @@ def test_fluxo_fase_2_gera_legendas_e_relatorio(tmp_path: Path):
     (tmp_path / "roteiro.json").write_text(
         json.dumps(roteiro, ensure_ascii=False), encoding="utf-8")
     _audio_real(tmp_path, 2.4)  # corpo 3,0 s; áudio 2,4 s termina após a última
+    # criar asset real para o teste não falhar na leitura de arquivo
+    from PIL import Image
+    Image.new("RGB", (1080, 1920), color="blue").save(tmp_path / "a.png")
     out = tmp_path / "saida"
-    with pytest.raises(RuntimeError, match="Fase 2"):
+    with pytest.raises(RuntimeError, match="Fase 4"):
         render(roteiro, roteiro_path=tmp_path / "roteiro.json",
                output_dir=out, width=1080, fps=30)
     assert (out / "saida.srt").is_file()
