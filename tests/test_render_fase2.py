@@ -51,7 +51,7 @@ def test_fluxo_fase_2_gera_legendas_e_relatorio(tmp_path: Path):
     from PIL import Image
     Image.new("RGB", (1080, 1920), color="blue").save(tmp_path / "a.png")
     out = tmp_path / "saida"
-    with pytest.raises(RuntimeError, match="Fase 4"):
+    with pytest.raises(RuntimeError, match="Fases 5-6 concluídas"):
         render(roteiro, roteiro_path=tmp_path / "roteiro.json",
                output_dir=out, width=1080, fps=30)
     assert (out / "saida.srt").is_file()

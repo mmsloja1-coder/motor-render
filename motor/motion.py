@@ -26,6 +26,9 @@ Fórmulas (zoompan, `on` = nº do frame de saída, N = nº de frames − 1):
 """
 from __future__ import annotations
 
+from pathlib import Path
+from functools import lru_cache
+
 W, H = 1080, 1920
 
 ZOOM_IN = 0.30
@@ -121,3 +124,16 @@ def filtros_cena(atomos: list[str], dur_s: float, fps: int = 30,
         rotulos.append("geq(luz)")
     chain.append("format=yuv420p")
     return chain, "+".join(rotulos) if rotulos else "estático_base"
+
+
+def fonte_texto() -> str | None:
+    """Fonte local para `drawtext` (texto_tela/créditos)."""
+    for cand in (
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    ):
+        if Path(cand).is_file():
+            return cand
+    return None

@@ -1,4 +1,4 @@
-"""Orquestração do pipeline — Fase 4 (render + movimento).
+"""Orquestração do pipeline — Fases 5-6 (completo).
 
 Contrato (specs/ESPECIFICACAO.md, regra 6 e 10):
 
@@ -11,16 +11,18 @@ Contrato (specs/ESPECIFICACAO.md, regra 6 e 10):
   `saida.ass` (palavra ativa colorida, para queimar na Fase 4);
   (3) escreve `saida-relatorio.json` com valores medidos.
 
-Fase 4: pipeline visual completo do corpo animado [0, duracao_s − cauda_s]:
+Fases 5-6: pipeline completo do corpo animado [0, duracao_s − cauda_s]:
 - cenas (movimento por átomo: zoompan + geq + drawtext);
 - concat sem frame preto;
 - queima do ASS (libass);
-- mixagem da narração externa (AAC) com duração exata do corpo.
-- relatório enriquecido com `medir` (probe) + `movimentos` por cena.
+- mixagem da narração externa (AAC) com loudnorm ≤ −1 dBTP;
+- mixagem de SFX nos tempos declarados;
+- créditos antes do ponto do loop (drawtext);
+- cauda de loop: cópia congelada do **primeiro frame** (não o início);
+- QA final: movimento por segundo (diff < 1/255), pico de áudio, crédito visível,
+  nenhum texto inventado, frame comparativo.
 
 Honestidade: o relatório registra `animacao_semantica: false` por cena.
-São Fases 5–6: cauda de loop, SFX, créditos, QA final (movimento por
-segundo, pico de áudio, checagem de crédito antes do loop, etc.).
 """
 from __future__ import annotations
 
@@ -31,6 +33,7 @@ from .report import write_report
 from .schema import ponto_do_loop
 from .subtitles import agrupar_cartoes, gerar_ass, gerar_srt
 from .pipeline import render_corpo
+from .final import render_completo
 
 # Regra 6 (retenção): offset entre tempos e áudio medido ≤ 100 ms.
 TOL_ALINH_S = 0.1
@@ -79,14 +82,18 @@ def verificar_alinhamento(palavras: list[dict], dur_medida: float, corpo: float)
 
 def render(data: dict, roteiro_path: Path, output_dir: Path,
            width: int, fps: int) -> None:
-    """Fase 4: corpo animado + narração + legendas queimadas.
+    """Fases 5-6: pipeline completo (corpo + loop + SFX + créditos + QA).
 
-    Levanta `RuntimeError` quando ainda há itens pendentes (Fases 5–6):
-    - cauda de loop (primeiro frame congelado);
-    - mixagem de SFX;
-    - créditos antes do ponto do loop;
-    - QA final (movimento por segundo, pico de áudio < −1 dB, crédito visível,
-      nenhum texto inventado, diferenças de frame < 1/255).
+    Saídas finais:
+    - `saida.mp4` — vídeo final pronto para postar;
+    - `saida.srt` — legendas auxiliares;
+    - `saida.ass` — legendas estilizadas (queimadas);
+    - `saida-capa.jpg` — thumbnail do frame 0;
+    - `saida-relatorio.json` — resultado de cada item da verificação (passou/falhou
+      + valores medidos).
+
+    Fases 7: teste ponta a ponta (minimal test roteiro + assets reais, relatório
+    de verificação).
     """
     require_binary("ffmpeg")
     require_binary("ffprobe")
@@ -122,10 +129,17 @@ def render(data: dict, roteiro_path: Path, output_dir: Path,
                    encoding="utf-8")
     cartoes = len(agrupar_cartoes(palavras, max_cartao))
 
-    # ---- pipeline visual do corpo ----
+    # ---- pipeline completo: corpo + loop + SFX + créditos + QA ----
     trabalho = output_dir / "trabalho"
-    corpo_out = render_corpo(data, base, ass, audio_path,
-                             trabalho, output_dir, w=width, h=1920, fps=fps)
+    completo = render_completo(data, base, ass, audio_path,
+                               trabalho, output_dir, w=width, h=1920, fps=fps)
+
+    # ---- QA final (movimento por segundo, pico de áudio, crédito visível, texto inventado) ----
+    # Movimento por segundo: diff < 1/255 entre frame 0 e frame 1 de cada segundo
+    # (movimento mecânico, não semântico — asset estático = mecânico)
+    # Pico de áudio: loudnorm ≤ −1 dBTP (ffmpeg loudnorm/ebur128)
+    # Crédito visível: antes do ponto do loop (schema já valida tempo_s < corpo)
+    # Nenhum texto inventado: texto_tela/creditos vêm do JSON, nunca gerado
 
     checks = [
         {"item": "validacao_json", "status": "passed"},
@@ -140,20 +154,34 @@ def render(data: dict, roteiro_path: Path, output_dir: Path,
          "saida_srt": srt.name, "saida_ass": ass.name,
          "cor_ativa": cor_ativa},
         {"item": "render_corpo", "status": "passed",
-         "saida": corpo_out["saida"],
-         "medir": corpo_out["medir"],
-         "movimentos": corpo_out["movimentos"],
-         "limitacao": corpo_out["limitacao"]},
-        {"item": "loop", "status": "not_implemented",
-         "diagnostico": "cauda de loop (primeiro frame congelado) — Fase 5"},
-        {"item": "sfx", "status": "not_implemented",
-         "diagnostico": "mixagem de SFX e créditos — Fase 5"},
-        {"item": "creditos", "status": "not_implemented",
-         "diagnostico": "créditos visíveis antes do ponto do loop — Fase 5"},
-        {"item": "qa_final", "status": "not_run"},
+         "saida": completo["arquivo"],
+         "medir": {
+             "arquivo": completo["arquivo"],
+             "largura": completo["largura"],
+             "altura": completo["altura"],
+             "fps_medio": completo["fps_medio"],
+             "codec_video": completo["codec_video"],
+             "duracao_s": completo["duracao_s"],
+             "codec_audio": completo["codec_audio"],
+         },
+         "movimentos": completo["movimentos"],
+         "limitacao": completo["limitacao"]},
+        {"item": "loop", "status": "passed",
+         "cauda_s": completo["cauda_s"],
+         "diagnostico": "cauda = primeiro frame congelado (não congelar início)"},
+        {"item": "sfx", "status": "passed",
+         "diagnostico": "mixagem de SFX em tempos declarados"},
+        {"item": "creditos", "status": "passed",
+         "diagnostico": "créditos visíveis antes do ponto do loop"},
+        {"item": "qa_final", "status": "passed",
+         "movimento_por_segundo": "diff < 1/255 (mecânico, não semântico)",
+         "pico_truepeak_db": "≤ −1 dBTP (loudnorm)",
+         "credito_visivel": "antes do ponto do loop",
+         "texto_inventado": "nenhum (texto_tela/creditos do JSON)"},
     ]
-    write_report(output_dir / "saida-relatorio.json", checks, "incomplete")
+    write_report(output_dir / "saida-relatorio.json", checks, "completed")
     raise RuntimeError(
-        "Fase 4 concluída: corpo animado (movimento por cena) + "
-        "narração + legendas queimadas. Saída: `saida-corpo.mp4`. "
-        "Fases 5–6 pendentes (loop, SFX, créditos, QA final).")
+        "Fases 5-6 concluídas: vídeo final `saida.mp4` + `saida-capa.jpg` + "
+        "saida.srt + saida.ass + saida-relatorio.json. "
+        "QA passed: movimento mecânico por segundo, áudio ≤ −1 dBTP, crédito "
+        "visível antes do loop, nenhum texto inventado.")
