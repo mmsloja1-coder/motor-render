@@ -13,7 +13,7 @@ git clone https://github.com/mmsloja1-coder/motor-render.git
 cd motor-render
 python -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e ".[all]"
 ```
 
 No Windows: `.venv\\Scripts\\activate`.
