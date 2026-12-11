@@ -1,40 +1,40 @@
-"""Interface de linha de comando."""
 from __future__ import annotations
 import argparse
 import json
 import sys
 from pathlib import Path
-from .qa import analisar_video
-from .render import renderizar
-from .schema import carregar_roteiro
-from .utils import MotorError
+from .schema import validate_script, ValidationError
+from .render import render
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="motor", description="Motor de renderização de vídeos com Python + FFmpeg")
-    sub = parser.add_subparsers(dest="comando", required=True)
-    p_render = sub.add_parser("render", help="Renderiza um roteiro JSON")
-    p_render.add_argument("roteiro")
-    p_render.add_argument("--output", "-o")
-    p_validate = sub.add_parser("validate", help="Valida um roteiro JSON")
-    p_validate.add_argument("roteiro")
-    p_qa = sub.add_parser("qa", help="Executa QA técnico de um MP4")
-    p_qa.add_argument("video")
-    args = parser.parse_args(argv)
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="motor", description="Motor local de renderização")
+    sub = parser.add_subparsers(dest="command", required=True)
+    p_validate = sub.add_parser("validate", help="validar roteiro JSON")
+    p_validate.add_argument("roteiro", type=Path)
+    p_render = sub.add_parser("render", help="renderizar roteiro JSON")
+    p_render.add_argument("roteiro", type=Path)
+    p_render.add_argument("--largura", type=int, default=1080)
+    p_render.add_argument("--fps", type=int, default=30)
+    p_render.add_argument("--saida", type=Path, default=Path("."))
+    return parser
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
     try:
-        if args.comando == "validate":
-            data, _ = carregar_roteiro(args.roteiro)
-            print(f"OK: roteiro válido com {len(data['cenas'])} cena(s).")
-        elif args.comando == "render":
-            result = renderizar(args.roteiro, args.output)
-            print(json.dumps(result, ensure_ascii=False, indent=2))
-        else:
-            result = analisar_video(args.video)
-            print(json.dumps(result, ensure_ascii=False, indent=2))
-            return 0 if result["aprovado"] else 2
+        data = json.loads(args.roteiro.read_text(encoding="utf-8"))
+        validate_script(data, base_dir=args.roteiro.resolve().parent)
+        if args.command == "validate":
+            print("VALIDAÇÃO BÁSICA: OK")
+            return 0
+        render(data, roteiro_path=args.roteiro, output_dir=args.saida,
+               width=args.largura, fps=args.fps)
         return 0
-    except (MotorError, ValueError, OSError) as exc:
+    except (OSError, json.JSONDecodeError, ValidationError, RuntimeError, ValueError) as exc:
         print(f"ERRO: {exc}", file=sys.stderr)
         return 2
+
 
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -1,0 +1,39 @@
+{
+  "meta": {
+    "titulo": "O ALGORITMO SABE — EP01",
+    "duracao_s": 5,
+    "plataforma": "reels",
+    "formato": "1080x1920",
+    "fps": 30
+  },
+  "cenas": [
+    {
+      "id": "hook",
+      "inicio_s": 0,
+      "fim_s": 5,
+      "asset": "cena-hook.png",
+      "movimento": "zoom_lento + varredura_de_luz",
+      "texto_tela": "SEU CELULAR JÁ SABE"
+    }
+  ],
+  "narracao": {
+    "texto": "Seu celular acabou de prever o que você vai fazer.",
+    "voz": "pt-BR",
+    "velocidade": 1.0
+  },
+  "legendas": {
+    "estilo": "branco_com_contorno",
+    "palavra_ativa_cor": "#FFD400",
+    "posicao_y": "35-60% do topo",
+    "max_palavras_por_cartao": 4
+  },
+  "sfx": [],
+  "loop": {
+    "modo": "cauda_primeiro_frame",
+    "cauda_s": 1.0
+  },
+  "creditos": {
+    "texto": "Editado por Muse 🎬",
+    "tempo_s": 4.0
+  }
+}
