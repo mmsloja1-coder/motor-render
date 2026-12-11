@@ -2,7 +2,6 @@
 from __future__ import annotations
 import json
 import math
-import shlex
 from pathlib import Path
 from .qa import analisar_video
 from .schema import carregar_roteiro
@@ -17,19 +16,18 @@ def _duracao(path: Path) -> float:
 
 def _filtro_movimento(movimento: str, w: int, h: int, fps: int, dur: float) -> str:
     frames = max(1, math.ceil(dur * fps))
+    base = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"
     if movimento == "static":
-        return f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps={fps},format=yuv420p"
-    z = "1.0" if movimento == "zoom_out" else "min(zoom+0.0012,1.16)"
+        return f"{base},fps={fps},format=yuv420p"
+    zoom = "1.0" if movimento == "zoom_out" else "min(zoom+0.0012,1.16)"
     if movimento == "pan_left":
-        x = "iw/2-(iw/zoom/2)+((iw-iw/zoom)*on/{})".format(max(frames - 1, 1))
-        y = "ih/2-ih/zoom/2"
+        x = f"iw/2-iw/zoom/2+(iw-iw/zoom)*on/{max(frames-1,1)}"
     elif movimento == "pan_right":
-        x = "iw/2-(iw/zoom/2)+((iw-iw/zoom)*(1-on/{}) )".format(max(frames - 1, 1))
-        y = "ih/2-ih/zoom/2"
+        x = f"iw/2-iw/zoom/2+(iw-iw/zoom)*(1-on/{max(frames-1,1)})"
     else:
-        x, y = "iw/2-iw/zoom/2", "ih/2-ih/zoom/2"
-    return (f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
-            f"zoompan=z='{z}':x='{x}':y='{y}':d={frames}:s={w}x{h}:fps={fps},format=yuv420p")
+        x = "iw/2-iw/zoom/2"
+    y = "ih/2-ih/zoom/2"
+    return f"{base},zoompan=z='{zoom}':x='{x}':y='{y}':d={frames}:s={w}x{h}:fps={fps},format=yuv420p"
 
 def renderizar(caminho_roteiro: str | Path, output: str | Path | None = None) -> dict:
     data, base = carregar_roteiro(caminho_roteiro)
@@ -44,10 +42,10 @@ def renderizar(caminho_roteiro: str | Path, output: str | Path | None = None) ->
     destino.parent.mkdir(parents=True, exist_ok=True)
     work = destino.parent / ".motor-work"
     work.mkdir(parents=True, exist_ok=True)
-    voz_cfg = data.get("voz", {})
-    audio_cfg = data.get("audio", {})
+    voz_cfg, audio_cfg = data.get("voz", {}), data.get("audio", {})
     blocos_legenda: list[tuple[float, float, str]] = []
     clipes: list[Path] = []
+    inicios_cena: list[float] = []
     cursor = 0.0
 
     for idx, cena in enumerate(data["cenas"], 1):
@@ -63,21 +61,19 @@ def renderizar(caminho_roteiro: str | Path, output: str | Path | None = None) ->
             voz_dur = _duracao(voz_path)
         dur = max(solicitado, voz_dur + 0.15)
         clip = work / f"cena_{idx:03}.mp4"
-        filtro = _filtro_movimento(cena.get("movimento", "zoom_in"), w, h, fps, dur)
         args = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-loop", "1", "-i", str(imagem)]
         if texto:
             args += ["-i", str(voz_path)]
-            args += ["-vf", filtro, "-af", f"apad,atrim=0:{dur:.3f},volume={audio_cfg.get('volume_voz', 1.0)}",
-                     "-map", "0:v:0", "-map", "1:a:0"]
         else:
-            args += ["-vf", filtro, "-an"]
-        args += ["-t", f"{dur:.3f}", "-r", str(fps), "-c:v", "libx264", "-preset", "veryfast",
-                 "-crf", "20", "-pix_fmt", "yuv420p"]
-        if texto:
-            args += ["-c:a", "aac", "-b:a", "192k"]
-        args += ["-movflags", "+faststart", str(clip)]
+            args += ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
+        args += ["-vf", _filtro_movimento(cena.get("movimento", "zoom_in"), w, h, fps, dur),
+                 "-map", "0:v:0", "-map", "1:a:0", "-af", f"apad,atrim=0:{dur:.3f}",
+                 "-t", f"{dur:.3f}", "-r", str(fps), "-c:v", "libx264", "-preset", "veryfast",
+                 "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
+                 "-movflags", "+faststart", str(clip)]
         executar(args)
         clipes.append(clip)
+        inicios_cena.append(cursor)
         if texto:
             blocos_legenda.append((cursor, cursor + dur, texto))
         cursor += dur
@@ -93,59 +89,55 @@ def renderizar(caminho_roteiro: str | Path, output: str | Path | None = None) ->
     if legendas_cfg.get("habilitadas", True) and blocos_legenda:
         gerar_srt(blocos_legenda, srt)
 
-    inputs = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", str(combinado)]
-    filtros = []
-    audio_labels = []
+    args_final = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", str(combinado)]
+    filtros: list[str] = []
+    labels: list[str] = []
     audio_index = 1
     musica = resolver(base, audio_cfg.get("musica"))
     if musica:
         if not musica.is_file():
             raise MotorError(f"Arquivo de música não encontrado: {musica}")
-        inputs += ["-stream_loop", "-1", "-i", str(musica)]
+        args_final += ["-stream_loop", "-1", "-i", str(musica)]
         filtros.append(f"[{audio_index}:a]volume={float(audio_cfg.get('volume_musica', 0.12))},atrim=0:{cursor:.3f}[mus]")
-        audio_labels.append("[mus]")
+        labels.append("[mus]")
         audio_index += 1
-    for cena_idx, cena in enumerate(data["cenas"], 1):
+    for cena_idx, cena in enumerate(data["cenas"]):
         for efeito in cena.get("efeitos", []):
             if isinstance(efeito, str):
-                arquivo, inicio, volume = efeito, sum(float(c.get("duracao", 5)) for c in data["cenas"][:cena_idx-1]), 0.8
+                arquivo, inicio, volume = efeito, inicios_cena[cena_idx], 0.8
             else:
                 arquivo = efeito.get("arquivo")
-                inicio = float(efeito.get("inicio", sum(float(c.get("duracao", 5)) for c in data["cenas"][:cena_idx-1])))
+                inicio = float(efeito.get("inicio", inicios_cena[cena_idx]))
                 volume = float(efeito.get("volume", 0.8))
             efeito_path = resolver(base, arquivo)
             if not efeito_path or not efeito_path.is_file():
                 raise MotorError(f"Efeito sonoro não encontrado: {efeito_path}")
-            inputs += ["-i", str(efeito_path)]
+            args_final += ["-i", str(efeito_path)]
             delay = max(0, round(inicio * 1000))
             filtros.append(f"[{audio_index}:a]volume={volume},adelay={delay}|{delay},apad,atrim=0:{cursor:.3f}[sfx{audio_index}]")
-            audio_labels.append(f"[sfx{audio_index}]")
+            labels.append(f"[sfx{audio_index}]")
             audio_index += 1
 
-    tem_audio_extra = bool(audio_labels)
-    if tem_audio_extra:
-        filtros.insert(0, f"[0:a]volume={float(audio_cfg.get('volume_voz', 1.0))}[voz]")
-        audio_labels.insert(0, "[voz]")
-        filtros.append(f"{''.join(audio_labels)}amix=inputs={len(audio_labels)}:duration=first:dropout_transition=2,alimiter=limit=0.95[aout]")
-    filtro_video = ""
+    fade = max(0.0, min(float(audio_cfg.get("fade_out", 1.0)), cursor))
+    fade_start = max(0.0, cursor - fade)
+    if labels:
+        filtros.insert(0, "[0:a]anull[voz]")
+        labels.insert(0, "[voz]")
+        filtros.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=first:dropout_transition=2,alimiter=limit=0.95,afade=t=out:st={fade_start:.3f}:d={fade:.3f}[aout]")
+    else:
+        filtros.append(f"[0:a]afade=t=out:st={fade_start:.3f}:d={fade:.3f}[aout]")
+    args_final += ["-filter_complex", ";".join(filtros), "-map", "0:v:0", "-map", "[aout]"]
+
     if srt.exists():
         leg = escapar_subtitles(srt)
         tamanho = int(legendas_cfg.get("tamanho", 58))
-        cor = str(legendas_cfg.get("cor", "white"))
-        fundo = str(legendas_cfg.get("fundo", "black@0.55"))
-        filtro_video = f"subtitles='{leg}':force_style='FontName=Arial,FontSize={tamanho},PrimaryColour=&H00FFFFFF,Outline=3,Shadow=1,Alignment=2,MarginV=150,BackColour=&H80000000'"
-    if filtro_video:
-        inputs += ["-vf", filtro_video]
-    if tem_audio_extra:
-        inputs += ["-filter_complex", ";".join(filtros), "-map", "0:v:0", "-map", "[aout]"]
-    inputs += ["-c:v", "libx264", "-preset", "medium", "-crf", "19", "-pix_fmt", "yuv420p",
-               "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(destino)]
-    executar(inputs)
+        args_final += ["-vf", f"subtitles='{leg}':force_style='FontName=Arial,FontSize={tamanho},PrimaryColour=&H00FFFFFF,Outline=3,Shadow=1,Alignment=2,MarginV=150,BackColour=&H80000000'"]
+    args_final += ["-c:v", "libx264", "-preset", "medium", "-crf", "19", "-pix_fmt", "yuv420p",
+                   "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(destino)]
+    executar(args_final)
     relatorio = analisar_video(destino, w, h)
-    relatorio["roteiro"] = str(Path(caminho_roteiro).resolve())
-    relatorio["cenas"] = len(clipes)
-    relatorio["legendas_queimadas"] = bool(srt.exists())
-    relatorio["qa_aprovado"] = relatorio["aprovado"]
+    relatorio.update({"roteiro": str(Path(caminho_roteiro).resolve()), "cenas": len(clipes),
+                      "legendas_queimadas": bool(srt.exists()), "qa_aprovado": relatorio["aprovado"]})
     (destino.parent / f"{destino.stem}.qa.json").write_text(json.dumps(relatorio, ensure_ascii=False, indent=2), encoding="utf-8")
     if not relatorio["aprovado"]:
         raise MotorError(f"QA reprovado. Relatório: {destino.stem}.qa.json")
