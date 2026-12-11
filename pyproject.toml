@@ -13,6 +13,7 @@ dependencies = []
 [project.optional-dependencies]
 tts = ["edge-tts>=7.0.0"]
 dev = ["pytest>=8.0"]
+all = ["edge-tts>=7.0.0", "pytest>=8.0"]
 
 [project.scripts]
 motor = "motor.cli:main"
