@@ -251,6 +251,49 @@ def test_creditos_depois_do_ponto_do_loop():
         validate_script(data)
 
 
+# ---------- contrato fechado: campos fora do V1 são erro ----------
+
+@pytest.mark.parametrize("secao, chave, esperado", [
+    ("meta", "resolucao", "meta"),
+    ("cenas", "zoom", "cenas\\[0\\]"),
+    ("narracao", "voz", "narracao"),
+    ("narracao", "velocidade", "narracao"),
+    ("narracao", "engine", "narracao"),
+    ("legendas", "habilitadas", "legendas"),
+    ("loop", "pulo", "loop"),
+    ("creditos", "fonte", "creditos"),
+])
+def test_campo_desconhecido_rejeitado(secao, chave, esperado):
+    data = valid_data()
+    if secao == "cenas":
+        data["cenas"][0][chave] = 1
+    else:
+        data[secao][chave] = 1
+    with pytest.raises(ValidationError, match=esperado):
+        validate_script(data)
+
+
+def test_sfx_campo_desconhecido_rejeitado():
+    data = valid_data()
+    data["sfx"].append({"evento": "ding", "tempo_s": 0.5, "arquivo": "d.mp3", "volume": 0.5})
+    with pytest.raises(ValidationError, match="sfx\\[0\\]"):
+        validate_script(data)
+
+
+def test_palavra_desconhecida_rejeitada():
+    data = valid_data()
+    data["narracao"]["palavras"][0]["dicao"] = "forte"
+    with pytest.raises(ValidationError, match="narracao.palavras\\[0\\]"):
+        validate_script(data)
+
+
+def test_campo_topo_desconhecido_rejeitado():
+    data = valid_data()
+    data["musica"] = "trilha.mp3"
+    with pytest.raises(ValidationError, match="raiz"):
+        validate_script(data)
+
+
 # ---------- arquivos referenciados ----------
 
 def test_arquivo_ausente_ao_validar_caminho(tmp_path: Path):

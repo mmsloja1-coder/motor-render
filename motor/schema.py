@@ -4,7 +4,7 @@ Regra geral: qualquer campo fora do contrato é ERRO (não aviso), porque a
 especificação exige falha fechada. As mensagens apontam o caminho JSON do
 problema, ex.: `cenas[0].movimento`.
 
-Contrato (ESPECIFICACAO.md, seção 2 + regras de retenção):
+Contrato (specs/ESPECIFICACAO.md, seção 2 + regras de retenção):
 
 - `meta` fixo do V1: formato "1080x1920", fps 30, duração positiva.
 - `cenas` ordenadas e contíguas a partir de 0s (nunca um segundo parado),
@@ -60,6 +60,18 @@ _ESTILOS_LEGENDA = frozenset({"branco_com_contorno"})
 _MODOS_LOOP = frozenset({"cauda_primeiro_frame"})
 _COR_HEX = re.compile(r"^#?[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$")
 
+# Chaves aceitas por seção — contrato fechado: chave fora da lista é ERRO.
+_META_KEYS = frozenset({"titulo", "duracao_s", "plataforma", "formato", "fps"})
+_CENA_KEYS = frozenset({"id", "inicio_s", "fim_s", "asset", "movimento", "texto_tela"})
+# `texto` é opcional (transcrição de referência); `voz`/`velocidade`/`engine`
+# são campos-mortsos da base V0 e caem aqui pela rejeição de chave desconhecida.
+_NARRACAO_KEYS = frozenset({"audio", "texto", "palavras"})
+_PALAVRA_KEYS = frozenset({"palavra", "inicio_s", "fim_s"})
+_LEGENDAS_KEYS = frozenset({"estilo", "palavra_ativa_cor", "posicao_y", "max_palavras_por_cartao"})
+_SFX_KEYS = frozenset({"evento", "tempo_s", "arquivo"})
+_LOOP_KEYS = frozenset({"modo", "cauda_s"})
+_CREDITOS_KEYS = frozenset({"texto", "tempo_s"})
+
 
 class ValidationError(ValueError):
     """Roteiro fora do contrato V1."""
@@ -73,6 +85,14 @@ def _need(conditional: bool, message: str) -> None:
 def _is_number(value: object) -> bool:
     """Número real (exclui bool, que é subclasse de int em Python)."""
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _rejeitar_desconhecidos(obj: dict, chaves: frozenset, prefixo: str) -> None:
+    """Contrato fechado: qualquer chave fora do contrato é ERRO (não aviso)."""
+    extras = sorted(set(obj) - chaves)
+    _need(not extras,
+          f"{prefixo}: campo(s) fora do contrato V1: {extras}. "
+          f"Caminho válido: {sorted(chaves)}.")
 
 
 def parse_movimento(movimento: object, prefixo: str = "cenas[i].movimento") -> list[str]:
@@ -118,10 +138,15 @@ def validate_script(data: dict, base_dir: Path | None = None) -> None:
     _need(isinstance(data, dict), "raiz: esperado objeto JSON")
     for key in REQUIRED_TOP:
         _need(key in data, f"{key}: campo obrigatório ausente")
+    extras = sorted(set(data) - set(REQUIRED_TOP))
+    _need(not extras,
+          f"raiz: campo(s) fora do contrato V1: {extras}. "
+          f"Campos válidos: {sorted(REQUIRED_TOP)}.")
 
     # ---------- meta
     meta = data["meta"]
     _need(isinstance(meta, dict), "meta: esperado objeto")
+    _rejeitar_desconhecidos(meta, _META_KEYS, "meta")
     for key in ("titulo", "duracao_s", "plataforma", "formato", "fps"):
         _need(key in meta, f"meta.{key}: campo obrigatório ausente")
     _need(isinstance(meta["titulo"], str) and meta["titulo"].strip(),
@@ -138,6 +163,7 @@ def validate_script(data: dict, base_dir: Path | None = None) -> None:
     # ---------- loop (necessário para o corpo: duracao_s inclui a cauda)
     loop = data["loop"]
     _need(isinstance(loop, dict), "loop: esperado objeto")
+    _rejeitar_desconhecidos(loop, _LOOP_KEYS, "loop")
     _need(loop.get("modo") in _MODOS_LOOP,
           f"loop.modo: V1 exige 'cauda_primeiro_frame' (obtido: {loop.get('modo')!r})")
     _need(_is_number(loop.get("cauda_s")) and loop["cauda_s"] > 0,
@@ -156,6 +182,7 @@ def validate_script(data: dict, base_dir: Path | None = None) -> None:
     for i, cena in enumerate(cenas):
         p = f"cenas[{i}]"
         _need(isinstance(cena, dict), f"{p}: esperado objeto")
+        _rejeitar_desconhecidos(cena, _CENA_KEYS, f"{p}")
         for key in ("id", "inicio_s", "fim_s", "asset", "movimento"):
             _need(key in cena, f"{p}.{key}: campo obrigatório ausente")
         _need(isinstance(cena["id"], str) and cena["id"].strip(),
@@ -185,6 +212,7 @@ def validate_script(data: dict, base_dir: Path | None = None) -> None:
     # ---------- narracao (áudio externo + tempos medidos; o motor NÃO gera voz)
     narr = data["narracao"]
     _need(isinstance(narr, dict), "narracao: esperado objeto")
+    _rejeitar_desconhecidos(narr, _NARRACAO_KEYS, "narracao")
     _need(isinstance(narr.get("audio"), str) and narr["audio"].strip(),
           "narracao.audio: caminho do áudio de narração obrigatório (o motor não "
           "sintetiza voz; o áudio chega pronto)")
@@ -200,6 +228,7 @@ def validate_script(data: dict, base_dir: Path | None = None) -> None:
     for j, pal in enumerate(palavras):
         q = f"narracao.palavras[{j}]"
         _need(isinstance(pal, dict), f"{q}: esperado objeto")
+        _rejeitar_desconhecidos(pal, _PALAVRA_KEYS, q)
         _need(isinstance(pal.get("palavra"), str) and pal["palavra"].strip(),
               f"{q}.palavra: texto obrigatório")
         s, e = pal.get("inicio_s"), pal.get("fim_s")
@@ -218,6 +247,7 @@ def validate_script(data: dict, base_dir: Path | None = None) -> None:
     # ---------- legendas
     leg = data["legendas"]
     _need(isinstance(leg, dict), "legendas: esperado objeto")
+    _rejeitar_desconhecidos(leg, _LEGENDAS_KEYS, "legendas")
     estilo = leg.get("estilo", "branco_com_contorno")
     _need(estilo in _ESTILOS_LEGENDA,
           f"legendas.estilo: estilo não reconhecido: {estilo!r} "
@@ -238,6 +268,7 @@ def validate_script(data: dict, base_dir: Path | None = None) -> None:
     for j, evento in enumerate(sfx):
         q = f"sfx[{j}]"
         _need(isinstance(evento, dict), f"{q}: esperado objeto")
+        _rejeitar_desconhecidos(evento, _SFX_KEYS, q)
         for key in ("evento", "tempo_s", "arquivo"):
             _need(key in evento, f"{q}.{key}: campo obrigatório ausente")
         _need(isinstance(evento["evento"], str) and evento["evento"].strip(),
@@ -252,6 +283,7 @@ def validate_script(data: dict, base_dir: Path | None = None) -> None:
     # ---------- creditos (visíveis antes do ponto do loop)
     cred = data["creditos"]
     _need(isinstance(cred, dict), "creditos: esperado objeto")
+    _rejeitar_desconhecidos(cred, _CREDITOS_KEYS, "creditos")
     _need(isinstance(cred.get("texto"), str) and cred["texto"].strip(),
           "creditos.texto: texto obrigatório")
     _need(_is_number(cred.get("tempo_s")) and 0 <= cred["tempo_s"],

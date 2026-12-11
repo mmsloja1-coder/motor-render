@@ -7,7 +7,9 @@ name = "motor-render"
 version = "0.1.0"
 description = "Motor local de renderização de vídeos verticais"
 requires-python = ">=3.10"
-dependencies = ["edge-tts>=7.0.0", "Pillow>=10.0.0"]
+# O motor NÃO sintetiza voz: a narração chega como áudio externo
+# (narracao.audio) com tempos medidos (narracao.palavras).
+dependencies = ["Pillow>=10.0.0"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0.0"]
