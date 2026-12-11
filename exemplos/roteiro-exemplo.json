@@ -10,16 +10,27 @@
     {
       "id": "hook",
       "inicio_s": 0,
-      "fim_s": 5,
+      "fim_s": 4.0,
       "asset": "cena-hook.png",
       "movimento": "zoom_lento + varredura_de_luz",
       "texto_tela": "SEU CELULAR JÁ SABE"
     }
   ],
   "narracao": {
+    "audio": "narracao.mp3",
     "texto": "Seu celular acabou de prever o que você vai fazer.",
-    "voz": "pt-BR",
-    "velocidade": 1.0
+    "palavras": [
+      {"palavra": "Seu", "inicio_s": 0.05, "fim_s": 0.28},
+      {"palavra": "celular", "inicio_s": 0.30, "fim_s": 0.85},
+      {"palavra": "acabou", "inicio_s": 0.90, "fim_s": 1.30},
+      {"palavra": "de", "inicio_s": 1.32, "fim_s": 1.40},
+      {"palavra": "prever", "inicio_s": 1.45, "fim_s": 1.90},
+      {"palavra": "o", "inicio_s": 1.95, "fim_s": 2.05},
+      {"palavra": "que", "inicio_s": 2.07, "fim_s": 2.15},
+      {"palavra": "você", "inicio_s": 2.20, "fim_s": 2.45},
+      {"palavra": "vai", "inicio_s": 2.50, "fim_s": 2.60},
+      {"palavra": "fazer.", "inicio_s": 2.65, "fim_s": 3.20}
+    ]
   },
   "legendas": {
     "estilo": "branco_com_contorno",
@@ -34,6 +45,6 @@
   },
   "creditos": {
     "texto": "Editado por Muse 🎬",
-    "tempo_s": 4.0
+    "tempo_s": 3.0
   }
 }
