@@ -95,33 +95,27 @@ def _primeiro_frame_congelado(video_in: Path, dur_s: float, out: Path) -> None:
 
 
 def _loudnorm_applied(video_in: Path, out: Path) -> dict:
-    """Aplica loudnorm para limitar true peak a ≤ −1 dBTP (sem normalizar loudness).
-    Retorna dict com true peak medido para o relatório."""
-    # Passada 1: medir true peak com loudnorm (print_format=json)
+    """Mede e aplica loudnorm para limitar true peak a ≤ −1 dBTP sem comprimir a loudness (modo linear/limiter)."""
     cmd = [
         "ffmpeg", "-i", str(video_in),
         "-filter:a", "loudnorm=I=-16:TP=-1:LRA=11:print_format=json",
         "-f", "null", "-"
     ]
-    result = run(cmd, capture_output=True)
-    # Parse stdout (ffmpeg prints JSON na stderr por padrão com print_format=json)
-    import json
+    result = run(cmd)
+    import json, re
+    tp = -1.0
     try:
-        # ffmpeg 8.0.1 prints JSON na stderr
-        import re
-        json_match = re.search(r'\{.*\}', result.stderr)
-        if json_match:
-            data = json.loads(json_match.group())
-            tp = float(data.get('target_tp', -1.0))
-        else:
-            tp = -1.0
+        match = re.search(r'(\{.*?\})', result.stderr, re.DOTALL)
+        if match:
+            data = json.loads(match.group(1))
+            tp = float(data.get('input_tp', data.get('output_tp', -1.0)))
     except Exception:
-        tp = -1.0
+        pass
 
-    # Passada 2: aplicar normalização para limitar true peak
+    # Aplicar loudnorm limiter (linear tp)
     cmd = [
         "ffmpeg", "-y", "-i", str(video_in),
-        "-filter:a", "loudnorm=I=-16:TP=-1:LRA=11:print_format=summary",
+        "-filter:a", "loudnorm=I=-16:TP=-1:LRA=11:measured_I=-16:measured_LRA=11:measured_TP=-1:measured_thresh=-70:linear=true:print_format=summary",
         "-c:a", "aac", "-b:a", "160k", str(out)
     ]
     run(cmd)

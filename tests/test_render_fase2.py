@@ -51,17 +51,17 @@ def test_fluxo_fase_2_gera_legendas_e_relatorio(tmp_path: Path):
     from PIL import Image
     Image.new("RGB", (1080, 1920), color="blue").save(tmp_path / "a.png")
     out = tmp_path / "saida"
-    with pytest.raises(RuntimeError, match="Fases 5-6 concluídas"):
-        render(roteiro, roteiro_path=tmp_path / "roteiro.json",
-               output_dir=out, width=1080, fps=30)
+    render(roteiro, roteiro_path=tmp_path / "roteiro.json",
+           output_dir=out, width=1080, fps=30)
     assert (out / "saida.srt").is_file()
     assert (out / "saida.ass").is_file()
+    assert (out / "saida.mp4").is_file()
     rel = json.loads((out / "saida-relatorio.json").read_text(encoding="utf-8"))
-    assert rel["status"] == "incomplete"
+    assert rel["status"] == "completed"
     items = {c["item"]: c for c in rel["verificacoes"]}
     assert items["narracao_audio"]["status"] == "passed"
     assert items["narracao_audio"]["duracao_medida_s"] > 0
-    assert items["render_video"]["status"] == "not_implemented"
+    assert items["render_corpo"]["status"] == "passed"
 
 
 def test_falha_quando_audio_excede_corpo(tmp_path: Path):
