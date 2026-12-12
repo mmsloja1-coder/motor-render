@@ -53,7 +53,19 @@ MOVIMENTO_ATOMOS = frozenset({
     "pan_esquerda", "pan_direita", "pan_left", "pan_right",
     "varredura_de_luz",
     "parallax",
+    # V2: "nenhum" = sem movimento mecânico adicional; válido SÓ para
+    # asset de vídeo animado (o clipe já se move). Imagem parada com
+    # "nenhum" continua rejeitada na validação da cena.
+    "nenhum",
 })
+
+# V2: asset de cena pode ser clipe de vídeo animado, não só imagem.
+EXTENSOES_VIDEO = frozenset({".mp4", ".mov", ".webm", ".mkv"})
+
+
+def asset_e_video(asset: object) -> bool:
+    """True se o asset da cena é clipe de vídeo (pela extensão)."""
+    return Path(str(asset)).suffix.lower() in EXTENSOES_VIDEO
 
 _PLATFORMAS = frozenset({"reels", "shorts", "tiktok"})
 _ESTILOS_LEGENDA = frozenset({"branco_com_contorno"})
@@ -113,6 +125,10 @@ def parse_movimento(movimento: object, prefixo: str = "cenas[i].movimento") -> l
         raise ValidationError(
             f"{prefixo}: átomo(s) não reconhecido(s) no V1: {desconhecidos}. "
             f"Átomos válidos: {sorted(MOVIMENTO_ATOMOS)}.")
+    if "nenhum" in partes and len(partes) > 1:
+        raise ValidationError(
+            f"{prefixo}: 'nenhum' não combina com outros átomos — "
+            "use 'nenhum' sozinho (clipe) ou os átomos de movimento.")
     return partes
 
 
@@ -201,9 +217,13 @@ def validate_script(data: dict, base_dir: Path | None = None) -> None:
               f"{p}.fim_s: excede o corpo animado ({corpo}s = duracao_s - cauda_s; "
               f"a cauda é o primeiro frame congelado)")
         cursor = float(end)
-        parse_movimento(cena["movimento"], f"{p}.movimento")
+        atomos = parse_movimento(cena["movimento"], f"{p}.movimento")
         _need(isinstance(cena["asset"], str) and cena["asset"].strip(),
               f"{p}.asset: caminho obrigatório")
+        _need(atomos != ["nenhum"] or asset_e_video(cena["asset"]),
+              f"{p}.movimento: 'nenhum' só é válido para asset de vídeo "
+              f"animado {sorted(EXTENSOES_VIDEO)} — imagem parada exige "
+              "movimento mecânico (nunca um segundo parado)")
         _arquivo_referenciado(cena["asset"], base_dir, f"{p}.asset")
         if "texto_tela" in cena:
             _need(isinstance(cena["texto_tela"], str),

@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .ffmpeg import probe, run
 from .motion import fonte_texto
-from .pipeline import render_corpo
+from .pipeline import render_corpo, texto_sem_caixa
 from .report import write_report
 from .schema import ponto_do_loop
 
@@ -81,11 +81,20 @@ def _primeiro_frame_congelado(video_in: Path, dur_s: float, out: Path) -> None:
         "-frames:v", "1", "-q:v", "2", "-y", str(png_tmp),
     ]
     run(cmd)
+    # V2: silêncio da cauda no MESMO sample rate/canais do corpo — cauda
+    # 96kHz estéreo + corpo mono 44,1kHz no concat -c copy quebrava a
+    # duração e o áudio do MP4 final (TP media -inf).
+    taxa, canais = 48000, "stereo"
+    for stream in probe(video_in).get("streams", []):
+        if stream.get("codec_type") == "audio":
+            taxa = int(stream.get("sample_rate") or taxa)
+            canais = "mono" if int(stream.get("channels") or 2) == 1 else "stereo"
+            break
     # loop MP4 a partir do PNG
     cmd = [
         "ffmpeg", "-y", "-loop", "1", "-t", f"{dur_s:.3f}",
         "-i", str(png_tmp),
-        "-f", "lavfi", "-i", f"anullsrc=r=96000:cl=stereo:d={dur_s:.3f}",
+        "-f", "lavfi", "-i", f"anullsrc=r={taxa}:cl={canais}:d={dur_s:.3f}",
         "-filter_complex", f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1[vout]",
         "-map", "[vout]", "-map", "1:a",
         "-r", str(FPS), "-c:v", "libx264", "-preset", "fast", "-crf", "18",
@@ -94,61 +103,71 @@ def _primeiro_frame_congelado(video_in: Path, dur_s: float, out: Path) -> None:
     run(cmd)
 
 
-def _loudnorm_applied(video_in: Path, out: Path) -> dict:
-    """Mede e aplica loudnorm para limitar true peak a ≤ −1 dBTP sem comprimir a loudness (modo linear/limiter)."""
+def _medir_loudnorm(video_in: Path) -> dict:
+    """Passada 1 do loudnorm: valores medidos do arquivo (JSON do ffmpeg)."""
+    import json, re
     cmd = [
         "ffmpeg", "-i", str(video_in),
         "-filter:a", "loudnorm=I=-16:TP=-1:LRA=11:print_format=json",
         "-f", "null", "-"
     ]
     result = run(cmd)
-    import json, re
-    tp = -1.0
-    try:
-        match = re.search(r'(\{.*?\})', result.stderr, re.DOTALL)
-        if match:
-            data = json.loads(match.group(1))
-            # Usa o valor MEASURADO, não constantes escritas no código
-            raw_tp = float(data.get('input_tp', data.get('output_tp', -1.0)))
-            if raw_tp == -float('inf') or raw_tp != raw_tp:  # -inf or NaN
-                tp = None  # Áudio silêncio absoluto — não aplicar loudnorm
-            else:
-                tp = raw_tp
-    except Exception:
-        # Se falhar o parse, a falha tem que aparecer no relatório
-        raise
+    blocos = re.findall(r'\{[^{}]*"input_i"[^{}]*\}', result.stderr, re.DOTALL)
+    if not blocos:
+        raise RuntimeError(f"loudnorm: medição sem JSON para {video_in.name}")
+    return json.loads(blocos[-1])
 
-    # Se o áudio for silêncio puro (TP = -inf), apenas copiamos sem loudnorm
-    if tp is None:
-        cmd = [
-            "ffmpeg", "-y", "-i", str(video_in),
-            "-c:v", "copy", "-c:a", "copy", str(out)
-        ]
-        run(cmd)
-        return {"max_truepeak_db": None}
 
-    # Aplicar loudnorm limiter com TP alvo -1.0 (o alvo da spec).
-    # Usar TODOS os valores medidos da passada 1: measured_I, measured_LRA, measured_thresh
-    # Se tp é None (silêncio), não aplicar loudnorm - apenas copiar
-    if tp is None:
-        cmd = [
-            "ffmpeg", "-y", "-i", str(video_in),
-            "-c:v", "copy", "-c:a", "copy", str(out)
-        ]
-        run(cmd)
-        return {"max_truepeak_db": None}
+def medir_truepeak(video_in: Path) -> float | None:
+    """True peak medido DESTE arquivo (input_tp da passada de medição).
 
-    # tp é o input_tp medido - usar para measured_TP na segunda passada
-    # Converter -inf para -9.0 para aceitar o filtro loudnorm (range [-9, 0])
-    tp_limite = max(tp, -9.0) if tp is not None else -1.0
+    V2: o QA reporta o TP do MP4 final, não o da entrada do loudnorm.
+    Retorna None só para silêncio absoluto (input_tp = -inf).
+    """
+    dados = _medir_loudnorm(video_in)
+    tp = float(dados["input_tp"])
+    return None if tp == float("-inf") else tp
 
+
+def _filtro_loudnorm_segunda_passada(medido: dict) -> str:
+    """Filtro da passada 2 com os valores REALMENTE medidos na passada 1.
+
+    V2: nada de constantes measured_I=-16/measured_LRA=11/measured_thresh=-70.
+    """
+    def num(chave: str, minimo: float, maximo: float) -> float:
+        valor = float(medido[chave])
+        return max(minimo, min(maximo, valor))
+    return (
+        "loudnorm=I=-16:TP=-1.0:LRA=11"
+        f":measured_I={num('input_i', -99, 0):.2f}"
+        f":measured_LRA={num('input_lra', 0, 99):.2f}"
+        f":measured_TP={num('input_tp', -99, 99):.2f}"
+        f":measured_thresh={num('input_thresh', -99, 0):.2f}"
+        f":offset={num('target_offset', -99, 99):.2f}"
+        ":linear=true:print_format=summary"
+    )
+
+
+def _loudnorm_applied(video_in: Path, out: Path) -> dict:
+    """Mede e aplica loudnorm (alvo TP ≤ −1 dBTP) com valores medidos.
+
+    Retorna o TP medido no arquivo de SAÍDA desta etapa; o TP do MP4
+    final (após cauda/concat) é medido de novo em `render_completo`.
+    """
+    medido = _medir_loudnorm(video_in)
+    if float(medido["input_tp"]) == float("-inf"):
+        # Silêncio absoluto: nada a normalizar, copia sem loudnorm.
+        run(["ffmpeg", "-y", "-i", str(video_in),
+             "-c:v", "copy", "-c:a", "copy", str(out)])
+        return {"max_truepeak_db": None, "medido_entrada": medido}
     cmd = [
         "ffmpeg", "-y", "-i", str(video_in),
-        "-filter:a", f"loudnorm=I=-16:TP=-1.0:LRA=11:measured_I=-16:measured_LRA=11:measured_TP={tp_limite}:measured_thresh=-70:linear=true:print_format=summary",
-        "-c:a", "aac", "-b:a", "160k", str(out)
+        "-map", "0:v", "-map", "0:a",
+        "-filter:a", _filtro_loudnorm_segunda_passada(medido),
+        "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", str(out)
     ]
     run(cmd)
-    return {"max_truepeak_db": tp}
+    return {"max_truepeak_db": medir_truepeak(out), "medido_entrada": medido}
 
 
 def render_completo(data: dict, roteiro_dir: Path, ass_path: Path | None,
@@ -192,7 +211,9 @@ def render_completo(data: dict, roteiro_dir: Path, ass_path: Path | None,
                 "creditos.texto: pedido, mas nenhuma fonte local encontrada "
                 "— o motor não inventa texto; remova creditos.texto do roteiro.")
         tf = out_dir / "creditos.txt"
-        tf.write_text(str(creditos["texto"]), encoding="utf-8")
+        # V2: emoji/sem-glifo na fonte virava caixa vazia — remove antes.
+        tf.write_text(texto_sem_caixa(str(creditos["texto"]), fonte),
+                      encoding="utf-8")
         t_inicio = float(creditos["tempo_s"])
         t_fim = t_inicio + 3.0  # crédito visível por 3 segundos
         cmd = [
@@ -241,6 +262,10 @@ def render_completo(data: dict, roteiro_dir: Path, ass_path: Path | None,
     run(cmd)
 
     # ---- 7. métricas finais (probe) ----
+    # V2: QA reporta o true peak medido no MP4 FINAL (não o da entrada
+    # do loudnorm, que era o defeito: relatório -15,01 vs final -2,83).
+    loudnorm_result = dict(loudnorm_result)
+    loudnorm_result["max_truepeak_db"] = medir_truepeak(final)
     probe_out = probe(final)
     v = [s for s in probe_out.get("streams", []) if s.get("codec_type") == "video"]
     a = [s for s in probe_out.get("streams", []) if s.get("codec_type") == "audio"]

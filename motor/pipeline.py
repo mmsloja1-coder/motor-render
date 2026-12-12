@@ -31,8 +31,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from .ffmpeg import probe, require_binary, run
-from .motion import filtros_cena
-from .schema import parse_movimento, ponto_do_loop
+from .motion import filtro_luz, filtros_cena
+from .schema import asset_e_video, parse_movimento, ponto_do_loop
 
 W, H, FPS = 1080, 1920, 30
 
@@ -58,23 +58,139 @@ def _esc_texto(valor: str) -> str:
     return s
 
 
-def _texto_filter(texto: str, fonte: str | None, altura_y: float = 0.18) -> str:
+def texto_sem_caixa(texto: str, fonte: str | None) -> str:
+    """Remove caracteres sem glifo na fonte (ex.: emoji na DejaVu).
+
+    Sem isto o drawtext desenha a caixa vazia (.notdef) — defeito visto
+    nos créditos "Editado por Muse 🎬". A detecção compara a máscara do
+    caractere com a do .notdef via PIL; sem PIL/fonte, cai para remover
+    símbolos pictográficos (categoria So) e seletores de variação.
+    """
+    import unicodedata
+    texto = str(texto)
+    if fonte:
+        try:
+            from PIL import ImageFont
+            f = ImageFont.truetype(fonte, 72)
+            caixa = bytes(f.getmask("\uffff"))
+            mantidos = []
+            for ch in texto:
+                if ch.isspace():
+                    mantidos.append(ch)
+                elif bytes(f.getmask(ch)) != caixa:
+                    mantidos.append(ch)
+            return " ".join("".join(mantidos).split())
+        except Exception:
+            pass
+    mantidos = [ch for ch in texto
+                if unicodedata.category(ch) not in ("So", "Cs")
+                and ch not in ("️", "‍")]
+    return " ".join("".join(mantidos).split())
+
+
+def _largura_texto(texto: str, fonte: str | None, fontsize: int) -> float:
+    """Largura renderizada do texto (PIL, com a fonte real do drawtext)."""
+    if fonte:
+        try:
+            from PIL import ImageFont
+            return ImageFont.truetype(fonte, fontsize).getlength(texto)
+        except Exception:
+            pass
+    return len(texto) * fontsize * 0.62
+
+
+def _quebrar_linhas(texto: str, fonte: str | None, fontsize: int,
+                    largura_max: float) -> list[str]:
+    """Quebra o texto em linhas que cabem em `largura_max` px."""
+    linhas: list[str] = []
+    atual = ""
+    for palavra in str(texto).split():
+        # palavra sozinha maior que a tela: parte por caracteres
+        while _largura_texto(palavra, fonte, fontsize) > largura_max and len(palavra) > 1:
+            corte = len(palavra) - 1
+            while corte > 1 and _largura_texto(palavra[:corte], fonte, fontsize) > largura_max:
+                corte -= 1
+            if atual:
+                linhas.append(atual)
+                atual = ""
+            linhas.append(palavra[:corte])
+            palavra = palavra[corte:]
+        candidata = f"{atual} {palavra}".strip()
+        if atual and _largura_texto(candidata, fonte, fontsize) > largura_max:
+            linhas.append(atual)
+            atual = palavra
+        else:
+            atual = candidata
+    if atual:
+        linhas.append(atual)
+    return linhas or [""]
+
+
+def ajustar_texto_tela(texto: str, fonte: str | None,
+                       largura: int = W) -> tuple[list[str], int]:
+    """Linhas + fontsize do texto_tela cabendo na largura com margem.
+
+    V2: texto longo nunca é cortado nas bordas — quebra em linhas e,
+    se preciso, reduz a fonte (110 → 44) até cada linha caber.
+    """
+    margem = 48
+    largura_max = max(100, largura - 2 * margem)
+    limpo = texto_sem_caixa(texto, fonte)
+    for fontsize in range(110, 43, -6):
+        linhas = _quebrar_linhas(limpo, fonte, fontsize, largura_max)
+        if len(linhas) <= 3 and all(
+                _largura_texto(l, fonte, fontsize) <= largura_max for l in linhas):
+            return linhas, fontsize
+    fontsize = 44
+    return _quebrar_linhas(limpo, fonte, fontsize, largura_max), fontsize
+
+
+def _texto_filter(texto: str, fonte: str | None, altura_y: float = 0.18,
+                  largura: int = W, altura: int = H) -> str:
     """`drawtext` do texto_tela: zona superior (hook), centro, branco +
-    contorno escuro. y = fração da altura do quadro."""
+    contorno escuro. y = fração da altura do quadro.
+
+    V2: uma drawtext por linha (quebra + fonte reduzida via
+    `ajustar_texto_tela`), empilhadas a partir de `altura_y`.
+    """
     fonte_opt = f"fontfile={_esc_filter(fonte)}:" if fonte else ""
-    return (
+    linhas, fontsize = ajustar_texto_tela(texto, fonte, largura)
+    y0 = int(altura * altura_y)
+    passo = int(fontsize * 1.18)
+    return ",".join(
         f"drawtext={fonte_opt}"
-        f"text='{_esc_texto(texto)}':fontsize=110:fontcolor=white:"
+        f"text='{_esc_texto(linha)}':fontsize={fontsize}:fontcolor=white:"
         f"borderw=6:bordercolor=black:"
-        f"x=(w-text_w)/2:y=h*{altura_y:g}"
+        f"x=(w-text_w)/2:y={y0 + i * passo}"
+        for i, linha in enumerate(linhas)
     )
 
 
 def _cmd_cena(cena: dict, asset: Path, dur_s: float, out_seg: Path,
                w: int, h: int, fps: int) -> list[str]:
-    """Comando ffmpeg que renderiza UM segmento de cena."""
+    """Comando ffmpeg que renderiza UM segmento de cena.
+
+    V2 — asset de vídeo animado (mp4/mov/webm/mkv): o clipe entra com
+    `-stream_loop -1` (clipe curto repete em loop; clipe longo é cortado
+    em `-frames:v` exatos da cena), scale/crop cover para w:h, fps do
+    roteiro, áudio do clipe descartado (`-map 0:v:0 -an` — o áudio é
+    narração+SFX do motor). Zoom/pan/parallax (zoompan, feito para
+    imagem única) NÃO é aplicado sobre clipe; `varredura_de_luz` é.
+    `movimento: "nenhum"` = clipe puro, sem movimento mecânico.
+    """
     atomos = parse_movimento(cena["movimento"], f"cenas[{cena['id']}].movimento")
-    chain, _ = filtros_cena(atomos, dur_s, fps=fps, w=w, h=h)
+    if asset_e_video(asset):
+        chain = [
+            f"scale={w}:{h}:force_original_aspect_ratio=increase,"
+            f"crop={w}:{h},setsar=1",
+            f"fps={fps}",
+        ]
+        if "varredura_de_luz" in atomos:
+            chain.append("format=yuv420p")
+            chain.append(filtro_luz(dur_s, w))
+        chain.append("format=yuv420p")
+    else:
+        chain, _ = filtros_cena(atomos, dur_s, fps=fps, w=w, h=h)
     fonte = None
     if "texto_tela" in cena:
         from .motion import fonte_texto
@@ -88,13 +204,19 @@ def _cmd_cena(cena: dict, asset: Path, dur_s: float, out_seg: Path,
         tf.write_text(str(cena["texto_tela"]), encoding="utf-8")
         chain = list(chain)
         # texto entra antes do format final (legível por cima da luz)
-        chain.insert(len(chain) - 1, _texto_filter(cena["texto_tela"], fonte))
+        chain.insert(len(chain) - 1,
+                     _texto_filter(cena["texto_tela"], fonte, largura=w, altura=h))
     frames = max(1, round(dur_s * fps))
     tem_zoompan = any("zoompan" in c for c in chain)
     vf = ",".join(chain)
     enc = ["-c:v", "libx264", "-preset", "fast", "-crf", "18",
            "-pix_fmt", "yuv420p", "-an"]
-    if tem_zoompan:
+    if asset_e_video(asset):
+        # loop do clipe + frames exatos da cena; áudio do clipe fora
+        cmd = ["ffmpeg", "-y", "-stream_loop", "-1", "-i", str(asset),
+               "-map", "0:v:0", "-vf", vf,
+               "-r", str(fps), "-frames:v", str(frames)]
+    elif tem_zoompan:
         cmd = ["ffmpeg", "-y", "-i", str(asset), "-vf", vf,
                "-r", str(fps), "-frames:v", str(frames)]
     else:
@@ -137,13 +259,19 @@ def render_corpo(data: dict, roteiro_dir: Path, ass_path: Path | None,
         seg = trabalho / f"seg-{cena['id']}.mp4"
         run(_cmd_cena(cena, asset, dur_s, seg, w, h, fps))
         atomos = parse_movimento(cena["movimento"], f"cenas[{cena['id']}].movimento")
-        _, rotulo = filtros_cena(atomos, dur_s, fps=fps, w=w, h=h)
+        if asset_e_video(asset):
+            rotulo = "clipe_video" + (
+                "+geq(luz)" if "varredura_de_luz" in atomos else "")
+        else:
+            _, rotulo = filtros_cena(atomos, dur_s, fps=fps, w=w, h=h)
         movimentos.append({
             "cena": cena["id"],
             "atomos": atomos,
             "mecanismo": rotulo,
+            "tipo_asset": "video" if asset_e_video(asset) else "imagem",
             "frames": max(1, round(dur_s * fps)),
             # Regra 7: asset estático → movimento mecânico, NUNCA semântico.
+            # Clipe: a animação veio no asset, o motor não a criou.
             "animacao_semantica": False,
             "texto_tela": str(cena.get("texto_tela", "")),
         })
