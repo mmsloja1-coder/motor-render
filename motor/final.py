@@ -264,6 +264,7 @@ def render_completo(data: dict, roteiro_dir: Path, ass_path: Path | None,
         "cauda_s": round(float(data["loop"]["cauda_s"]), 3),
         "movimentos": corpo_out["movimentos"],
         "limitacao": corpo_out["limitacao"],
+        "loudnorm_result": loudnorm_result,
     }
 
 
