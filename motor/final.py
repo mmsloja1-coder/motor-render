@@ -85,7 +85,7 @@ def _primeiro_frame_congelado(video_in: Path, dur_s: float, out: Path) -> None:
     cmd = [
         "ffmpeg", "-y", "-loop", "1", "-t", f"{dur_s:.3f}",
         "-i", str(png_tmp),
-        "-f", "lavfi", "-i", f"anullsrc=r=44100:cl=stereo:d={dur_s:.3f}",
+        "-f", "lavfi", "-i", f"anullsrc=r=96000:cl=stereo:d={dur_s:.3f}",
         "-filter_complex", f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1[vout]",
         "-map", "[vout]", "-map", "1:a",
         "-r", str(FPS), "-c:v", "libx264", "-preset", "fast", "-crf", "18",
