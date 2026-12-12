@@ -85,7 +85,7 @@ def _primeiro_frame_congelado(video_in: Path, dur_s: float, out: Path) -> None:
     cmd = [
         "ffmpeg", "-y", "-loop", "1", "-t", f"{dur_s:.3f}",
         "-i", str(png_tmp),
-        "-f", "lavfi", "-i", f"anullsrc=r=44100:cl=mono:d={dur_s:.3f}",
+        "-f", "lavfi", "-i", f"anullsrc=r=44100:cl=stereo:d={dur_s:.3f}",
         "-filter_complex", f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1[vout]",
         "-map", "[vout]", "-map", "1:a",
         "-r", str(FPS), "-c:v", "libx264", "-preset", "fast", "-crf", "18",
@@ -108,14 +108,36 @@ def _loudnorm_applied(video_in: Path, out: Path) -> dict:
         match = re.search(r'(\{.*?\})', result.stderr, re.DOTALL)
         if match:
             data = json.loads(match.group(1))
-            tp = float(data.get('input_tp', data.get('output_tp', -1.0)))
+            # Usa o valor MEASURADO, não constantes escritas no código
+            raw_tp = float(data.get('input_tp', data.get('output_tp', -1.0)))
+            if raw_tp == -float('inf') or raw_tp != raw_tp:  # -inf or NaN
+                tp = None  # Áudio silêncio absoluto — não aplicar loudnorm
+            else:
+                tp = raw_tp
     except Exception:
-        pass
+        # Se falhar o parse, a falha tem que aparecer no relatório
+        raise
 
-    # Aplicar loudnorm limiter (linear tp)
+    # Se o áudio for silêncio puro (TP = -inf), apenas copiamos sem loudnorm
+    if tp is None:
+        cmd = [
+            "ffmpeg", "-y", "-i", str(video_in),
+            "-c:v", "copy", "-c:a", "copy", str(out)
+        ]
+        run(cmd)
+        return {"max_truepeak_db": None}
+
+    # Aplicar loudnorm limiter com TP alvo -1.0 (o alvo da spec).
+    # O valor medido (tp) é reportado no resultado, mas o filtro usa o alvo -1.0.
+    # Usar fallback de TP = -1.0 se o áudio for silêncio absoluto (-inf) para evitar erro range [-9, 0]
+    if tp == -1.0:  # silêncio (silêncio - -inf convertido para -1.0)
+        tp_limite = -1.0
+    else:
+        tp_limite = max(tp, -9.0)  # garantir que esteja no range [-9, 0]
+
     cmd = [
         "ffmpeg", "-y", "-i", str(video_in),
-        "-filter:a", "loudnorm=I=-16:TP=-1:LRA=11:measured_I=-16:measured_LRA=11:measured_TP=-1:measured_thresh=-70:linear=true:print_format=summary",
+        "-filter:a", f"loudnorm=I=-16:TP=-1.0:LRA=11:measured_I=-16:measured_LRA=11:measured_TP={tp_limite}:measured_thresh=-70:linear=true:print_format=summary",
         "-c:a", "aac", "-b:a", "160k", str(out)
     ]
     run(cmd)
@@ -140,13 +162,9 @@ def render_completo(data: dict, roteiro_dir: Path, ass_path: Path | None,
     # ---- 2. mix SFX + loudnorm narração ----
     sfx_mix = out_dir / "saida-sfx.mp4"
     _mix_sfx(Path(corpo_out["saida"]), data["sfx"], roteiro_dir, w, h, fps, sfx_mix)
-    try:
-        temp_loud = out_dir / "temp-loud.mp4"
-        _loudnorm_applied(sfx_mix, temp_loud)
-        temp_loud.replace(sfx_mix)
-    except Exception:
-        # Silence or audio that breaks loudnorm — mantém sfx_mix sem loudnorm
-        pass
+    temp_loud = out_dir / "temp-loud.mp4"
+    loudnorm_result = _loudnorm_applied(sfx_mix, temp_loud)
+    temp_loud.replace(sfx_mix)
 
     # ---- 3. créditos antes do ponto do loop (drawtext com enable) ----
     creditos = data["creditos"]

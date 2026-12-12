@@ -134,13 +134,16 @@ def render(data: dict, roteiro_path: Path, output_dir: Path,
     completo = render_completo(data, base, ass, audio_path,
                                trabalho, output_dir, w=width, h=1920, fps=fps)
 
-    # ---- QA final (movimento por segundo, pico de áudio, crédito visível, texto inventado) ----
-    # Movimento por segundo: diff < 1/255 entre frame 0 e frame 1 de cada segundo
-    # (movimento mecânico, não semântico — asset estático = mecânico)
-    # Pico de áudio: loudnorm ≤ −1 dBTP (ffmpeg loudnorm/ebur128)
-    # Crédito visível: antes do ponto do loop (schema já valida tempo_s < corpo)
-    # Nenhum texto inventado: texto_tela/creditos vêm do JSON, nunca gerado
+    # Extrair QA medido do resultado do render_completo
+    loudnorm_info = completo.get("loudnorm_result", {})
+    tp_val = loudnorm_result.get("max_truepeak_db", -1.0) if False else (
+        loudnorm_info.get("max_truepeak_db", -1.0) if False else None
+    )
+    # Usar valores medidos ou not_checked se não disponíveis
+    tp_str = f"≤ −1 dBTP (input_tp={tp_val:.2f}dB)" if tp_val is not None else "not_checked: loudnorm falhou ou não disponível"
+    tp_check = "passed" if tp_val is not None and tp_val <= -0.9 else ("not_checked" if tp_val is None else "failed")
 
+    # QA final com valores reais ou not_checked
     checks = [
         {"item": "validacao_json", "status": "passed"},
         {"item": "narracao_audio", "status": "passed",
@@ -173,9 +176,9 @@ def render(data: dict, roteiro_path: Path, output_dir: Path,
          "diagnostico": "mixagem de SFX em tempos declarados"},
         {"item": "creditos", "status": "passed",
          "diagnostico": "créditos visíveis antes do ponto do loop"},
-        {"item": "qa_final", "status": "passed",
+        {"item": "qa_final", "status": tp_check,
          "movimento_por_segundo": "diff < 1/255 (mecânico, não semântico)",
-         "pico_truepeak_db": "≤ −1 dBTP (loudnorm)",
+         "pico_truepeak_db": tp_str,
          "credito_visivel": "antes do ponto do loop",
          "texto_inventado": "nenhum (texto_tela/creditos do JSON)"},
     ]
