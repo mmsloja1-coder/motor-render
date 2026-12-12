@@ -50,7 +50,7 @@ def _mix_sfx(video_in: Path, sfx: list, base_dir: Path, w: int, h: int,
 
     inputs = ["-i", str(video_in)]
     # Primeiro stream de áudio (do vídeo)
-    filters = ["[0:a]aformat=sample_fmts=fltp:channel_layouts=stereo[a0]"]
+    filters = ["[0:a]aformat=sample_fmts=fltp:channel_layouts=stereo:sample_rates=48000[a0]"]
     for i, s in enumerate(sfx):
         p = Path(s["arquivo"])
         if not p.is_absolute():
@@ -59,7 +59,7 @@ def _mix_sfx(video_in: Path, sfx: list, base_dir: Path, w: int, h: int,
         a_idx = i + 1
         # Aplicar adelay para mixar no tempo certo (tempo_s convertido p/ ms)
         delay_ms = int(float(s["tempo_s"]) * 1000)
-        filters.append(f"[{a_idx}:a]adelay={delay_ms}|{delay_ms},aformat=sample_fmts=fltp:channel_layouts=stereo[a{a_idx}]")
+        filters.append(f"[{a_idx}:a]adelay={delay_ms}|{delay_ms},aformat=sample_fmts=fltp:channel_layouts=stereo:sample_rates=48000[a{a_idx}]")
     # Conectar todos os streams ao amix
     mix_streams = "".join([f"[a{i}]" for i in range(len(sfx) + 1)])
     filters.append(f"{mix_streams}amix=inputs={len(sfx)+1}:duration=first:dropout_transition=3[aout]")
@@ -85,7 +85,7 @@ def _primeiro_frame_congelado(video_in: Path, dur_s: float, out: Path) -> None:
     cmd = [
         "ffmpeg", "-y", "-loop", "1", "-t", f"{dur_s:.3f}",
         "-i", str(png_tmp),
-        "-f", "lavfi", "-i", f"anullsrc=r=44100:cl=stereo:d={dur_s:.3f}",
+        "-f", "lavfi", "-i", f"anullsrc=r=48000:cl=stereo:d={dur_s:.3f}",
         "-filter_complex", f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1[vout]",
         "-map", "[vout]", "-map", "1:a",
         "-r", str(FPS), "-c:v", "libx264", "-preset", "fast", "-crf", "18",

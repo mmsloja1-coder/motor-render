@@ -169,7 +169,9 @@ def render_corpo(data: dict, roteiro_dir: Path, ass_path: Path | None,
         "ffmpeg", "-y",
         "-i", str(video), "-i", str(audio_path),
         "-map", "0:v:0", "-map", "1:a:0",
-        "-c:v", "copy", "-c:a", "aac", "-b:a", "160k",
+        "-af", (f"apad=whole_dur={corpo:.3f},atrim=0:{corpo:.3f},"
+                "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"),
+        "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
         "-t", f"{corpo:.3f}", "-movflags", "+faststart",
         str(final),
     ]
