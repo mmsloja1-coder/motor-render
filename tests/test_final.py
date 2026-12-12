@@ -65,9 +65,20 @@ def test_fase56_completa(tmp_path: Path):
     rel = json.loads((out / "saida-relatorio.json").read_text(encoding="utf-8"))
     assert rel["status"] == "completed"
     checks = {c["item"]: c for c in rel["verificacoes"]}
-    assert checks["qa_final"]["status"] in ("passed", "not_checked")
+    assert checks["qa_final"]["status"] == "passed"
     assert "movimento_por_segundo" in checks["qa_final"]
     assert "pico_truepeak_db" in checks["qa_final"]
+    # O pico true peak deve ser um valor medido, não "not_checked"
+    tp_str = checks["qa_final"]["pico_truepeak_db"]
+    assert "dBTP" in tp_str
+    # O valor deve ser <= -1.0 (espec): aceita -1.0, -1.5, etc. Rejeita -0.9, -0.5
+    assert tp_str != "not_checked"
+    # Extrair o valor numérico para validar
+    import re
+    match = re.search(r'(-?\d+\.?\d*)\s*dBTP', tp_str)
+    assert match, f"Não conseguiu extrair TP de '{tp_str}'"
+    tp_val = float(match.group(1))
+    assert tp_val <= -1.0, f"True peak {tp_val} dBTP > -1.0 dBTP (limite da spec)"
 
 
 def test_fase56_credito_visivel_antes_loop(tmp_path: Path):

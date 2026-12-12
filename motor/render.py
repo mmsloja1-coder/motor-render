@@ -136,12 +136,19 @@ def render(data: dict, roteiro_path: Path, output_dir: Path,
 
     # Extrair QA medido do resultado do render_completo
     loudnorm_info = completo.get("loudnorm_result", {})
-    tp_val = loudnorm_result.get("max_truepeak_db", -1.0) if False else (
-        loudnorm_info.get("max_truepeak_db", -1.0) if False else None
-    )
-    # Usar valores medidos ou not_checked se não disponíveis
-    tp_str = f"≤ −1 dBTP (input_tp={tp_val:.2f}dB)" if tp_val is not None else "not_checked: loudnorm falhou ou não disponível"
-    tp_check = "passed" if tp_val is not None and tp_val <= -0.9 else ("not_checked" if tp_val is None else "failed")
+    tp_val = loudnorm_info.get("max_truepeak_db")
+    error_msg = loudnorm_info.get("error", "")
+
+    # QA final com valores reais medidos
+    if tp_val is None:
+        tp_str = f"not_checked: {error_msg or 'loudnorm falhou ou não disponível'}"
+        tp_check = "not_checked"
+    elif tp_val > -1.0:
+        tp_str = f"{tp_val:.3f} dBTP"
+        tp_check = "failed"
+    else:
+        tp_str = f"{tp_val:.3f} dBTP"
+        tp_check = "passed"
 
     # QA final com valores reais ou not_checked
     checks = [

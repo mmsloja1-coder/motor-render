@@ -62,7 +62,7 @@ def _mix_sfx(video_in: Path, sfx: list, base_dir: Path, w: int, h: int,
         filters.append(f"[{a_idx}:a]adelay={delay_ms}|{delay_ms},aformat=sample_fmts=fltp:channel_layouts=stereo[a{a_idx}]")
     # Conectar todos os streams ao amix
     mix_streams = "".join([f"[a{i}]" for i in range(len(sfx) + 1)])
-    filters.append(f"{mix_streams}amix=inputs={len(sfx)+1}:duration=first:dropout_transition=3[aout]")
+    filters.append(f"{mix_streams}amix=inputs={len(sfx)+1}:duration=longest:dropout_transition=3[aout]")
     cmd = (
         ["ffmpeg", "-y"] + inputs +
         ["-filter_complex", ";".join(filters)] +
@@ -128,12 +128,19 @@ def _loudnorm_applied(video_in: Path, out: Path) -> dict:
         return {"max_truepeak_db": None}
 
     # Aplicar loudnorm limiter com TP alvo -1.0 (o alvo da spec).
-    # O valor medido (tp) é reportado no resultado, mas o filtro usa o alvo -1.0.
-    # Usar fallback de TP = -1.0 se o áudio for silêncio absoluto (-inf) para evitar erro range [-9, 0]
-    if tp == -1.0:  # silêncio (silêncio - -inf convertido para -1.0)
-        tp_limite = -1.0
-    else:
-        tp_limite = max(tp, -9.0)  # garantir que esteja no range [-9, 0]
+    # Usar TODOS os valores medidos da passada 1: measured_I, measured_LRA, measured_thresh
+    # Se tp é None (silêncio), não aplicar loudnorm - apenas copiar
+    if tp is None:
+        cmd = [
+            "ffmpeg", "-y", "-i", str(video_in),
+            "-c:v", "copy", "-c:a", "copy", str(out)
+        ]
+        run(cmd)
+        return {"max_truepeak_db": None}
+
+    # tp é o input_tp medido - usar para measured_TP na segunda passada
+    # Converter -inf para -9.0 para aceitar o filtro loudnorm (range [-9, 0])
+    tp_limite = max(tp, -9.0) if tp is not None else -1.0
 
     cmd = [
         "ffmpeg", "-y", "-i", str(video_in),
